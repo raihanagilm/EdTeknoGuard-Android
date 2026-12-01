@@ -27,6 +27,14 @@ on:
         description: 'Optional override No. WA / Username uji (kosongkan = pakai matriks 3 akun QA)'
         required: false
         default: ''
+      device_mode:
+        description: 'Run 1 device first (single) or full 20-device matrix (all)'
+        required: true
+        default: 'single'
+        type: choice
+        options:
+          - single
+          - all
   push:
     branches:
       - main
@@ -40,6 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       package_name: ${{ steps.set_package.outputs.package_name }}
+      matrix: ${{ steps.set_matrix.outputs.matrix }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -89,6 +98,42 @@ jobs:
             echo "package_name=com.edtekno.guard" >> $GITHUB_OUTPUT
           fi
 
+      - name: Set device matrix
+        id: set_matrix
+        env:
+          DEVICE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.device_mode || 'all' }}
+        run: |
+          python3 - <<'PYEOF' >> "$GITHUB_OUTPUT"
+          import json, os
+
+          devices = [
+              {"id": "dev_01", "name": "Pixel 7 (Standard English)", "font_scale": "1.0", "density": "420", "dark": "no", "rtl": "0", "test_user": "08882525556"},
+              {"id": "dev_02", "name": "Pixel 7 (Large Text 1.5x - A11y)", "font_scale": "1.5", "density": "420", "dark": "no", "rtl": "0", "test_user": "08882525556"},
+              {"id": "dev_03", "name": "Pixel 7 (Huge Text 2.0x - Extreme A11y)", "font_scale": "2.0", "density": "420", "dark": "no", "rtl": "0", "test_user": "08882525556"},
+              {"id": "dev_04", "name": "Pixel 7 (Dark Mode)", "font_scale": "1.0", "density": "420", "dark": "yes", "rtl": "0", "test_user": "08882525556"},
+              {"id": "dev_05", "name": "Galaxy S21 (High DPI 480)", "font_scale": "1.0", "density": "480", "dark": "no", "rtl": "0", "test_user": "08882525556"},
+              {"id": "dev_06", "name": "Budget Phone (720p Small Screen)", "font_scale": "1.0", "density": "320", "dark": "no", "rtl": "0", "test_user": "08882525556"},
+              {"id": "dev_07", "name": "Budget Phone (720p + Font 1.3x)", "font_scale": "1.3", "density": "320", "dark": "no", "rtl": "0", "test_user": "08882525556"},
+              {"id": "dev_08", "name": "Legacy Small Display (480x800)", "font_scale": "1.0", "density": "240", "dark": "no", "rtl": "0", "test_user": "08882525556"},
+              {"id": "dev_09", "name": "Phablet QHD (1440p High Density)", "font_scale": "1.0", "density": "560", "dark": "no", "rtl": "0", "test_user": "08882525556"},
+              {"id": "dev_10", "name": "Tablet 10-inch Landscape", "font_scale": "1.0", "density": "280", "dark": "no", "rtl": "0", "test_user": "08882525556"},
+              {"id": "dev_11", "name": "Tablet 10-inch Portrait", "font_scale": "1.1", "density": "280", "dark": "no", "rtl": "0", "test_user": "08882525556"},
+              {"id": "dev_12", "name": "Tablet 7-inch Compact", "font_scale": "1.0", "density": "213", "dark": "no", "rtl": "0", "test_user": "08882525556"},
+              {"id": "dev_13", "name": "Foldable Inner Display (Square 4:3)", "font_scale": "1.0", "density": "374", "dark": "no", "rtl": "0", "test_user": "08882525556"},
+              {"id": "dev_14", "name": "Foldable Outer Display (Narrow 21:9)", "font_scale": "1.0", "density": "400", "dark": "no", "rtl": "0", "test_user": "08882525556"},
+              {"id": "dev_15", "name": "RTL Layout (Arabic Locale Mirror)", "font_scale": "1.0", "density": "420", "dark": "no", "rtl": "1", "test_user": "08882525557"},
+              {"id": "dev_16", "name": "Indonesian Locale Standard (Tersambung + Lunas)", "font_scale": "1.0", "density": "420", "dark": "no", "rtl": "0", "test_user": "08882525557"},
+              {"id": "dev_17", "name": "High Contrast Dark Mode + Font 1.4x (Lunas)", "font_scale": "1.4", "density": "420", "dark": "yes", "rtl": "0", "test_user": "08882525557"},
+              {"id": "dev_18", "name": "Ultra Dense Phone (520 DPI - Telat Bayar)", "font_scale": "1.0", "density": "520", "dark": "no", "rtl": "0", "test_user": "08882525558"},
+              {"id": "dev_19", "name": "Low Density Display (340 DPI - Telat Bayar)", "font_scale": "1.0", "density": "340", "dark": "no", "rtl": "0", "test_user": "08882525558"},
+              {"id": "dev_20", "name": "Senior Citizen Profile (Huge 2.0x + Dark - Telat Bayar)", "font_scale": "2.0", "density": "420", "dark": "yes", "rtl": "0", "test_user": "08882525558"},
+          ]
+
+          mode = os.environ.get("DEVICE_MODE", "single").strip().lower()
+          selected = [devices[0]] if mode == "single" else devices
+          print(f"matrix={json.dumps({'include': selected})}")
+          PYEOF
+
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -103,148 +148,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 2
-      matrix:
-        include:
-          - id: dev_01
-            name: "Pixel 7 (Standard English)"
-            font_scale: "1.0"
-            density: "420"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525556"
-          - id: dev_02
-            name: "Pixel 7 (Large Text 1.5x - A11y)"
-            font_scale: "1.5"
-            density: "420"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525556"
-          - id: dev_03
-            name: "Pixel 7 (Huge Text 2.0x - Extreme A11y)"
-            font_scale: "2.0"
-            density: "420"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525556"
-          - id: dev_04
-            name: "Pixel 7 (Dark Mode)"
-            font_scale: "1.0"
-            density: "420"
-            dark: "yes"
-            rtl: "0"
-            test_user: "08882525556"
-          - id: dev_05
-            name: "Galaxy S21 (High DPI 480)"
-            font_scale: "1.0"
-            density: "480"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525556"
-          - id: dev_06
-            name: "Budget Phone (720p Small Screen)"
-            font_scale: "1.0"
-            density: "320"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525556"
-          - id: dev_07
-            name: "Budget Phone (720p + Font 1.3x)"
-            font_scale: "1.3"
-            density: "320"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525556"
-          - id: dev_08
-            name: "Legacy Small Display (480x800)"
-            font_scale: "1.0"
-            density: "240"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525556"
-          - id: dev_09
-            name: "Phablet QHD (1440p High Density)"
-            font_scale: "1.0"
-            density: "560"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525556"
-          - id: dev_10
-            name: "Tablet 10-inch Landscape"
-            font_scale: "1.0"
-            density: "280"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525556"
-          - id: dev_11
-            name: "Tablet 10-inch Portrait"
-            font_scale: "1.1"
-            density: "280"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525556"
-          - id: dev_12
-            name: "Tablet 7-inch Compact"
-            font_scale: "1.0"
-            density: "213"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525556"
-          - id: dev_13
-            name: "Foldable Inner Display (Square 4:3)"
-            font_scale: "1.0"
-            density: "374"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525556"
-          - id: dev_14
-            name: "Foldable Outer Display (Narrow 21:9)"
-            font_scale: "1.0"
-            density: "400"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525556"
-          - id: dev_15
-            name: "RTL Layout (Arabic Locale Mirror)"
-            font_scale: "1.0"
-            density: "420"
-            dark: "no"
-            rtl: "1"
-            test_user: "08882525557"
-          - id: dev_16
-            name: "Indonesian Locale Standard (Tersambung + Lunas)"
-            font_scale: "1.0"
-            density: "420"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525557"
-          - id: dev_17
-            name: "High Contrast Dark Mode + Font 1.4x (Lunas)"
-            font_scale: "1.4"
-            density: "420"
-            dark: "yes"
-            rtl: "0"
-            test_user: "08882525557"
-          - id: dev_18
-            name: "Ultra Dense Phone (520 DPI - Telat Bayar)"
-            font_scale: "1.0"
-            density: "520"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525558"
-          - id: dev_19
-            name: "Low Density Display (340 DPI - Telat Bayar)"
-            font_scale: "1.0"
-            density: "340"
-            dark: "no"
-            rtl: "0"
-            test_user: "08882525558"
-          - id: dev_20
-            name: "Senior Citizen Profile (Huge 2.0x + Dark - Telat Bayar)"
-            font_scale: "2.0"
-            density: "420"
-            dark: "yes"
-            rtl: "0"
-            test_user: "08882525558"
+      matrix: ${{ fromJson(needs.build-apk.outputs.matrix) }}
 
     steps:
       - name: Checkout code
