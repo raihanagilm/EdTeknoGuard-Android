@@ -185,6 +185,8 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEYS: ${{ secrets.GROQ_API_KEYS }}
+          OPENROUTER_API_KEYS: ${{ secrets.OPENROUTER_API_KEYS }}
           TEST_USERNAME: ${{ inputs.test_username || matrix.test_user }}
           TEST_PASSWORD: ${{ inputs.test_username || matrix.test_user }}
         with:

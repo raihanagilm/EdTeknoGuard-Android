@@ -5,14 +5,17 @@ Autonomous visual mobile QA runner using Google Gemini Multimodal API and ADB.
 """
 
 import argparse
+import base64
 import json
 import os
 import re
 import struct
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 
 try:
     from google import genai
@@ -104,9 +107,98 @@ def get_png_size(image_path: Path) -> Tuple[int, int]:
     return 1080, 2400
 
 
+def _parse_keys(*env_names: str) -> List[str]:
+    keys: List[str] = []
+    for name in env_names:
+        raw = os.environ.get(name, "")
+        for part in re.split(r"[\s,]+", raw.strip()):
+            tok = part.strip()
+            if tok and tok not in keys:
+                keys.append(tok)
+    return keys
+
+
+def _parse_json_response(text: str) -> Dict[str, Any]:
+    cleaned = (text or "").strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        start = cleaned.find("{")
+        end = cleaned.rfind("}")
+        if start != -1 and end > start:
+            return json.loads(cleaned[start:end + 1])
+        raise
+
+
+def _call_openai_vision(
+    endpoint: str,
+    api_key: str,
+    model: str,
+    b64_img: str,
+    system_prompt: str,
+    prompt_text: str,
+    extra_headers: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    payload = {
+        "model": model,
+        "temperature": 0.2,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt_text},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_img}"}},
+                ],
+            },
+        ],
+    }
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "User-Agent": "EdTeknoGuard-MobileQA/1.0",
+    }
+    if extra_headers:
+        headers.update(extra_headers)
+
+    for use_json_fmt in (True, False):
+        if not use_json_fmt:
+            payload.pop("response_format", None)
+        req = urllib.request.Request(
+            endpoint, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                content = body["choices"][0]["message"]["content"]
+                return _parse_json_response(content)
+        except urllib.error.HTTPError as he:
+            err_body = he.read().decode("utf-8", "replace")
+            if use_json_fmt and he.code == 400 and "response_format" in err_body:
+                continue
+            raise RuntimeError(f"HTTP {he.code}: {err_body[:300]}")
+    raise RuntimeError("OpenAI-compatible vision call failed")
+
+
 class GeminiAgentTester:
-    def __init__(self, api_key: str, output_dir: Path, persona: str, scenario: str = "free_explore", username: str = "", password: str = ""):
+    def __init__(
+        self,
+        api_key: str,
+        output_dir: Path,
+        persona: str,
+        scenario: str = "free_explore",
+        username: str = "",
+        password: str = "",
+        groq_keys: Optional[List[str]] = None,
+        openrouter_keys: Optional[List[str]] = None,
+    ):
         self.api_key = api_key
+        self.groq_keys = groq_keys or []
+        self.openrouter_keys = openrouter_keys or []
         self.output_dir = output_dir
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.persona = persona
@@ -114,6 +206,8 @@ class GeminiAgentTester:
         self.system_prompt = build_system_prompt(scenario, username, password)
         self.client = genai.Client(api_key=api_key) if (genai and api_key) else None
         self.resolved_model = None
+        self.groq_idx = 0
+        self.openrouter_idx = 0
 
     def run_adb(self, cmd_list: list) -> str:
         res = subprocess.run(["adb"] + cmd_list, capture_output=True, text=True, check=False)
@@ -179,14 +273,71 @@ class GeminiAgentTester:
             f"Already captured screens: [{visited_txt}]. "
             "Evaluate visual UI and decide next action."
         )
+        b64_img = base64.b64encode(img_bytes).decode("ascii")
+        last_error = ""
 
+        # Provider 1: Groq Vision (rotasi multi-key)
+        if self.groq_keys:
+            groq_models = [
+                "meta-llama/llama-4-scout-17b-16e-instruct",
+                "meta-llama/llama-4-maverick-17b-128e-instruct",
+            ]
+            for offset in range(len(self.groq_keys)):
+                idx = (self.groq_idx + offset) % len(self.groq_keys)
+                key = self.groq_keys[idx]
+                for g_model in groq_models:
+                    try:
+                        res = _call_openai_vision(
+                            "https://api.groq.com/openai/v1/chat/completions",
+                            key, g_model, b64_img, self.system_prompt, prompt_text,
+                        )
+                        self.groq_idx = (idx + 1) % len(self.groq_keys)
+                        return res
+                    except Exception as e:
+                        last_error = f"Groq[{idx}] {g_model}: {e}"
+                        print(last_error)
+
+        # Provider 2: OpenRouter Vision (rotasi multi-key)
+        if self.openrouter_keys:
+            or_models = [
+                "google/gemini-2.5-flash",
+                "google/gemini-2.0-flash-001",
+                "qwen/qwen2.5-vl-72b-instruct:free",
+                "meta-llama/llama-3.2-11b-vision-instruct:free",
+            ]
+            or_headers = {"HTTP-Referer": "https://portal.teknoindo.net", "X-Title": "EdTeknoGuard-MobileQA"}
+            for offset in range(len(self.openrouter_keys)):
+                idx = (self.openrouter_idx + offset) % len(self.openrouter_keys)
+                key = self.openrouter_keys[idx]
+                for or_model in or_models:
+                    try:
+                        res = _call_openai_vision(
+                            "https://openrouter.ai/api/v1/chat/completions",
+                            key, or_model, b64_img, self.system_prompt, prompt_text,
+                            extra_headers=or_headers,
+                        )
+                        self.openrouter_idx = (idx + 1) % len(self.openrouter_keys)
+                        return res
+                    except Exception as e:
+                        last_error = f"OpenRouter[{idx}] {or_model}: {e}"
+                        print(last_error)
+
+        if not self.client:
+            return {
+                "screen_name": "api_error",
+                "bugs_found": [f"All vision providers failed: {last_error}"],
+                "observation": f"API Error: {last_error}",
+                "action": "finish",
+                "params": {}
+            }
+
+        # Provider 3: Gemini API fallback
         candidate_models = (
             [self.resolved_model]
             if self.resolved_model
             else ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-3.1-flash-lite"]
         )
         excluded_keywords = ("image", "tts", "audio", "live", "embedding")
-        last_error = ""
 
         def _try_model(m_name: str):
             backoffs = [15, 30]
@@ -331,17 +482,19 @@ def main():
     args = parser.parse_args()
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    groq_keys = _parse_keys("GROQ_API_KEYS", "GROQ_API_KEY")
+    openrouter_keys = _parse_keys("OPENROUTER_API_KEYS", "OPENROUTER_API_KEY")
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    if not api_key:
-        print("WARNING: GEMINI_API_KEY environment variable is missing or empty!")
+    if not api_key and not groq_keys and not openrouter_keys:
+        print("WARNING: No vision API key (GROQ_API_KEYS, OPENROUTER_API_KEYS, GEMINI_API_KEY) is set!")
         report = {
             "persona": args.persona,
             "package": args.package,
             "steps": [],
-            "all_bugs": ["GEMINI_API_KEY is not set in GitHub Secrets."],
-            "status": "SKIPPED (Missing GEMINI_API_KEY in GitHub Secrets)"
+            "all_bugs": ["No vision API key is set in GitHub Secrets."],
+            "status": "SKIPPED (Missing Vision API Keys in GitHub Secrets)"
         }
         with open(out_dir / "report.json", "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2)
@@ -355,6 +508,8 @@ def main():
         scenario=args.scenario,
         username=args.username,
         password=args.password,
+        groq_keys=groq_keys,
+        openrouter_keys=openrouter_keys,
     )
     results = tester.run_test(package=args.package, max_steps=args.steps)
     print(f"Test completed for persona {args.persona}: {results['status']}")
