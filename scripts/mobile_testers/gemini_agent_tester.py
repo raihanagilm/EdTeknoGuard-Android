@@ -8,10 +8,11 @@ import argparse
 import json
 import os
 import re
+import struct
 import subprocess
 import time
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Tuple
 
 try:
     from google import genai
@@ -32,14 +33,15 @@ Inspect the visual interface for:
 5. Layout clipping or broken RTL alignment
 
 Return your answer strictly in valid JSON format:
+All coordinate parameters (`x`, `y`, `x1`, `y1`, `x2`, `y2`) MUST use a normalized `0` to `1000` scale relative to the screenshot (`0` = left/top edge, `1000` = right/bottom edge). Never output raw pixel values > 1000.
 {
   "screen_name": "short_snake_case_slug",
   "bugs_found": ["description of bug 1"],
   "observation": "Brief summary of current screen state",
   "action": "tap" | "swipe" | "text" | "key" | "finish",
   "params": {
-    "x": 500, "y": 1200,
-    "x1": 500, "y1": 1500, "x2": 500, "y2": 500,
+    "x": 500, "y": 650,
+    "x1": 500, "y1": 750, "x2": 500, "y2": 250,
     "text": "sample text",
     "keycode": 4
   },
@@ -90,6 +92,18 @@ def sanitize_slug(raw: str) -> str:
     return slug[:40] or "screen"
 
 
+def get_png_size(image_path: Path) -> Tuple[int, int]:
+    try:
+        data = image_path.read_bytes()
+        if len(data) >= 24 and data[:8] == b"\x89PNG\r\n\x1a\n":
+            w, h = struct.unpack(">II", data[16:24])
+            if w > 0 and h > 0:
+                return w, h
+    except Exception:
+        pass
+    return 1080, 2400
+
+
 class GeminiAgentTester:
     def __init__(self, api_key: str, output_dir: Path, persona: str, scenario: str = "free_explore", username: str = "", password: str = ""):
         self.api_key = api_key
@@ -114,13 +128,29 @@ class GeminiAgentTester:
             print(f"Warning: Screenshot failed: {e}")
         return dest
 
-    def execute_action(self, action: str, params: Dict[str, Any]) -> None:
+    @staticmethod
+    def _to_pixel(val: Any, axis_size: int, default_norm: int) -> int:
+        try:
+            num = float(val)
+        except (TypeError, ValueError):
+            num = float(default_norm)
+        num = max(0.0, min(1000.0, num))
+        return max(0, min(axis_size - 1, int(round(num * axis_size / 1000.0))))
+
+    def execute_action(self, action: str, params: Dict[str, Any], screen_size: Tuple[int, int] = (1080, 2400)) -> None:
+        w, h = screen_size
         if action == "tap":
-            self.run_adb(["shell", "input", "tap", str(params.get("x", 500)), str(params.get("y", 1000))])
+            px = self._to_pixel(params.get("x"), w, 500)
+            py = self._to_pixel(params.get("y"), h, 500)
+            print(f"ADB tap norm=({params.get('x')},{params.get('y')}) -> px=({px},{py}) on {w}x{h}")
+            self.run_adb(["shell", "input", "tap", str(px), str(py)])
         elif action == "swipe":
-            self.run_adb(["shell", "input", "swipe",
-                          str(params.get("x1", 500)), str(params.get("y1", 1200)),
-                          str(params.get("x2", 500)), str(params.get("y2", 400)), "300"])
+            px1 = self._to_pixel(params.get("x1"), w, 500)
+            py1 = self._to_pixel(params.get("y1"), h, 750)
+            px2 = self._to_pixel(params.get("x2"), w, 500)
+            py2 = self._to_pixel(params.get("y2"), h, 250)
+            print(f"ADB swipe px=({px1},{py1})->({px2},{py2}) on {w}x{h}")
+            self.run_adb(["shell", "input", "swipe", str(px1), str(py1), str(px2), str(py2), "300"])
         elif action == "text":
             safe_text = str(params.get("text", "")).replace(" ", "%s").replace("'", "")
             self.run_adb(["shell", "input", "text", safe_text])
@@ -251,6 +281,7 @@ class GeminiAgentTester:
         visited_screens: List[str] = []
         for step in range(1, max_steps + 1):
             shot = self.capture_screenshot(step)
+            screen_size = get_png_size(shot)
             decision = self.query_gemini(shot, step, visited_screens)
 
             slug = sanitize_slug(decision.get("screen_name", "screen"))
@@ -279,7 +310,7 @@ class GeminiAgentTester:
             if action == "finish" or step == max_steps:
                 break
 
-            self.execute_action(action, decision.get("params", {}))
+            self.execute_action(action, decision.get("params", {}), screen_size=screen_size)
             time.sleep(5.0)
 
         with open(report_file, "w", encoding="utf-8") as f:
