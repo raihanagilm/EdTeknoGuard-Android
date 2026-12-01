@@ -7,10 +7,14 @@ FONT_SCALE="${3:-1.0}"
 DENSITY="${4:-420}"
 DARK_MODE="${5:-no}"
 RTL="${6:-0}"
-PACKAGE_NAME="${7:-com.edtekno.guard}"
+PACKAGE_NAME="${7:-com.edtekno.mytekno}"
+STEPS="${8:-18}"
+SCENARIO="${9:-mytekno_full_menu}"
+TEST_USERNAME="${TEST_USERNAME:-}"
+TEST_PASSWORD="${TEST_PASSWORD:-$TEST_USERNAME}"
 
 if [ -z "$PACKAGE_NAME" ]; then
-  PACKAGE_NAME="com.edtekno.guard"
+  PACKAGE_NAME="com.edtekno.mytekno"
 fi
 
 REPORTS_DIR="reports/${DEVICE_ID}"
@@ -18,7 +22,8 @@ mkdir -p "$REPORTS_DIR"
 
 echo "=================================================="
 echo "Starting Device Test: $PERSONA_NAME ($DEVICE_ID)"
-echo "Target Package: $PACKAGE_NAME"
+echo "Target Package: $PACKAGE_NAME | Scenario: $SCENARIO | Steps: $STEPS"
+echo "Test Account: ${TEST_USERNAME:-<none>}"
 echo "=================================================="
 
 echo "Waiting for Android emulator to boot..."
@@ -66,18 +71,22 @@ EOF
 
 # Execute Gemini Agent Tester
 echo "Running Gemini Agent Tester..."
+PY_BIN=""
 if command -v python3 >/dev/null 2>&1; then
-  python3 scripts/mobile_testers/gemini_agent_tester.py \
-    --package "$PACKAGE_NAME" \
-    --persona "$PERSONA_NAME" \
-    --output-dir "$REPORTS_DIR" \
-    --steps 3 || true
+  PY_BIN="python3"
 elif command -v python >/dev/null 2>&1; then
-  python scripts/mobile_testers/gemini_agent_tester.py \
+  PY_BIN="python"
+fi
+
+if [ -n "$PY_BIN" ]; then
+  "$PY_BIN" scripts/mobile_testers/gemini_agent_tester.py \
     --package "$PACKAGE_NAME" \
     --persona "$PERSONA_NAME" \
     --output-dir "$REPORTS_DIR" \
-    --steps 3 || true
+    --steps "$STEPS" \
+    --scenario "$SCENARIO" \
+    --username "$TEST_USERNAME" \
+    --password "$TEST_PASSWORD" || true
 else
   echo "Warning: Python not found!"
 fi

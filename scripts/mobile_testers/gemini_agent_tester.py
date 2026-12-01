@@ -7,10 +7,11 @@ Autonomous visual mobile QA runner using Google Gemini Multimodal API and ADB.
 import argparse
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
-from typing import Dict, Any
+from typing import Dict, Any, List
 
 try:
     from google import genai
@@ -19,7 +20,7 @@ except ImportError:
     genai = None
 
 
-SYSTEM_PROMPT = """You are an expert autonomous Mobile QA Tester.
+BASE_SYSTEM_PROMPT = """You are an expert autonomous Mobile QA Tester.
 You will inspect a mobile application screenshot.
 Your goal is to test the app, discover UI/UX bugs, and decide the next action.
 
@@ -32,7 +33,8 @@ Inspect the visual interface for:
 
 Return your answer strictly in valid JSON format:
 {
-  "bugs_found": ["description of bug 1", "description of bug 2"],
+  "screen_name": "short_snake_case_slug",
+  "bugs_found": ["description of bug 1"],
   "observation": "Brief summary of current screen state",
   "action": "tap" | "swipe" | "text" | "key" | "finish",
   "params": {
@@ -45,13 +47,54 @@ Return your answer strictly in valid JSON format:
 }
 """
 
+MYTEKNO_GUIDED_ADDENDUM = """
+MODE: Guided Full-Menu Screenshot Capture for MyTekno (TeknoCust).
+Target credentials (use when on Login screen):
+- Username / No. WhatsApp: {username}
+- Password: {password}
+
+Follow this ordered checklist and move systematically without getting stuck:
+1. login: If on login screen, tap the WhatsApp/ID field, type username, tap password field, type password, then tap Masuk.
+2. beranda: Inspect Dashboard/Beranda.
+3. modal_speed_test: Open Speed Test modal from Beranda, inspect it, then close it (X / Tutup / keycode 4).
+4. modal_perangkat_terhubung: Open Perangkat Terhubung modal, inspect it, then close it.
+5. tab_kuota: Open Kuota tab, inspect usage & daily chart.
+6. tab_pembayaran_tagihan: Open Pembayaran/Tagihan tab (sub-tab Tagihan).
+7. tab_pembayaran_riwayat: Switch to Riwayat sub-tab inside Pembayaran.
+8. tab_kendala_tiket: Open Kendala/Lapor tab (ticket list).
+9. form_lapor_kendala: Open Lapor Kendala form (DO NOT submit spam; close/back after inspecting).
+10. tab_kelola_wifi: Open WiFi tab, inspect connected or disconnected state.
+11. tab_profil: Open Profil tab.
+12. form_ganti_sandi: Expand Ganti Kata Sandi section in Profil (DO NOT change or submit password).
+13. pusat_notifikasi: Open notification bell icon, inspect notifications, then go back.
+14. kebijakan_privasi: Open Kebijakan Privasi in Profil, inspect it, then return "finish".
+
+Use concise `screen_name` slugs matching the checklist above (e.g., `login`, `beranda`, `tab_kuota`).
+Never submit destructive forms or change password. Check history of visited screens so you don't repeat menus unnecessarily.
+"""
+
+
+def build_system_prompt(scenario: str, username: str, password: str) -> str:
+    if scenario == "mytekno_full_menu" and username:
+        return BASE_SYSTEM_PROMPT + "\n" + MYTEKNO_GUIDED_ADDENDUM.format(
+            username=username, password=password or username
+        )
+    return BASE_SYSTEM_PROMPT
+
+
+def sanitize_slug(raw: str) -> str:
+    slug = re.sub(r"[^a-z0-9_]+", "_", str(raw or "screen").lower()).strip("_")
+    return slug[:40] or "screen"
+
 
 class GeminiAgentTester:
-    def __init__(self, api_key: str, output_dir: Path, persona: str):
+    def __init__(self, api_key: str, output_dir: Path, persona: str, scenario: str = "free_explore", username: str = "", password: str = ""):
         self.api_key = api_key
         self.output_dir = output_dir
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.persona = persona
+        self.scenario = scenario
+        self.system_prompt = build_system_prompt(scenario, username, password)
         self.client = genai.Client(api_key=api_key) if (genai and api_key) else None
 
     def run_adb(self, cmd_list: list) -> str:
@@ -75,14 +118,15 @@ class GeminiAgentTester:
                           str(params.get("x1", 500)), str(params.get("y1", 1200)),
                           str(params.get("x2", 500)), str(params.get("y2", 400)), "300"])
         elif action == "text":
-            safe_text = str(params.get("text", "")).replace(" ", "%s")
-            self.run_adb(["shell", "input", "text", f"'{safe_text}'"])
+            safe_text = str(params.get("text", "")).replace(" ", "%s").replace("'", "")
+            self.run_adb(["shell", "input", "text", safe_text])
         elif action == "key":
             self.run_adb(["shell", "input", "keyevent", str(params.get("keycode", 4))])
 
-    def query_gemini(self, image_path: Path, step: int) -> Dict[str, Any]:
+    def query_gemini(self, image_path: Path, step: int, visited: List[str]) -> Dict[str, Any]:
         if not self.client:
             return {
+                "screen_name": "error_no_client",
                 "bugs_found": ["Gemini client not initialized (check GEMINI_API_KEY)"],
                 "observation": "No Gemini client available",
                 "action": "finish",
@@ -90,10 +134,17 @@ class GeminiAgentTester:
             }
 
         if not image_path.exists() or image_path.stat().st_size == 0:
-            return {"bugs_found": ["Screenshot missing"], "observation": "Blank", "action": "finish", "params": {}}
+            return {"screen_name": "blank", "bugs_found": ["Screenshot missing"], "observation": "Blank", "action": "finish", "params": {}}
 
         with open(image_path, "rb") as f:
             img_bytes = f.read()
+
+        visited_txt = ", ".join(visited[-8:]) if visited else "none"
+        prompt_text = (
+            f"Persona: {self.persona}. Step: {step}. "
+            f"Already captured screens: [{visited_txt}]. "
+            "Evaluate visual UI and decide next action."
+        )
 
         candidate_models = ["gemini-3.8-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
         last_error = ""
@@ -104,10 +155,10 @@ class GeminiAgentTester:
                     model=model_name,
                     contents=[
                         types.Part.from_bytes(data=img_bytes, mime_type="image/png"),
-                        f"Persona: {self.persona}. Step: {step}. Evaluate visual UI and decide next action."
+                        prompt_text,
                     ],
                     config=types.GenerateContentConfig(
-                        system_instruction=SYSTEM_PROMPT,
+                        system_instruction=self.system_prompt,
                         response_mime_type="application/json",
                         temperature=0.2,
                     )
@@ -119,16 +170,18 @@ class GeminiAgentTester:
                 continue
 
         return {
+            "screen_name": "api_error",
             "bugs_found": [f"Gemini API request failed: {last_error}"],
             "observation": f"API Error: {last_error}",
             "action": "finish",
             "params": {}
         }
 
-    def run_test(self, package: str, max_steps: int = 5) -> Dict[str, Any]:
+    def run_test(self, package: str, max_steps: int = 18) -> Dict[str, Any]:
         report = {
             "persona": self.persona,
             "package": package,
+            "scenario": self.scenario,
             "steps": [],
             "all_bugs": [],
             "status": "PASS"
@@ -138,11 +191,19 @@ class GeminiAgentTester:
             json.dump(report, f, indent=2)
 
         self.run_adb(["shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"])
-        time.sleep(3)
+        time.sleep(4)
 
+        visited_screens: List[str] = []
         for step in range(1, max_steps + 1):
             shot = self.capture_screenshot(step)
-            decision = self.query_gemini(shot, step)
+            decision = self.query_gemini(shot, step, visited_screens)
+
+            slug = sanitize_slug(decision.get("screen_name", "screen"))
+            visited_screens.append(slug)
+            named_shot = self.output_dir / f"step_{step:02d}_{slug}.png"
+            if shot.exists() and shot != named_shot:
+                shot.replace(named_shot)
+                shot = named_shot
 
             bugs = decision.get("bugs_found", [])
             if bugs:
@@ -151,6 +212,7 @@ class GeminiAgentTester:
 
             report["steps"].append({
                 "step": step,
+                "screen_name": slug,
                 "screenshot": shot.name,
                 "observation": decision.get("observation", ""),
                 "bugs": bugs,
@@ -163,9 +225,8 @@ class GeminiAgentTester:
                 break
 
             self.execute_action(action, decision.get("params", {}))
-            time.sleep(2)
+            time.sleep(2.5)
 
-        report_file = self.output_dir / "report.json"
         with open(report_file, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2)
 
@@ -177,7 +238,10 @@ def main():
     parser.add_argument("--package", default="com.edtekno.guard", help="Target Android package name")
     parser.add_argument("--persona", default="standard", help="Persona name")
     parser.add_argument("--output-dir", default="test_results", help="Directory for reports and screenshots")
-    parser.add_argument("--steps", type=int, default=5, help="Maximum exploration steps")
+    parser.add_argument("--steps", type=int, default=18, help="Maximum exploration steps")
+    parser.add_argument("--scenario", default="mytekno_full_menu", choices=["mytekno_full_menu", "free_explore"], help="QA scenario mode")
+    parser.add_argument("--username", default="", help="Test account username / WhatsApp")
+    parser.add_argument("--password", default="", help="Test account password")
     args = parser.parse_args()
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -198,7 +262,14 @@ def main():
         print("Diagnostic report saved. Exiting gracefully.")
         return
 
-    tester = GeminiAgentTester(api_key=api_key, output_dir=out_dir, persona=args.persona)
+    tester = GeminiAgentTester(
+        api_key=api_key,
+        output_dir=out_dir,
+        persona=args.persona,
+        scenario=args.scenario,
+        username=args.username,
+        password=args.password,
+    )
     results = tester.run_test(package=args.package, max_steps=args.steps)
     print(f"Test completed for persona {args.persona}: {results['status']}")
 

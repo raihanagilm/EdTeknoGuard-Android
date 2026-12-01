@@ -6,15 +6,27 @@ on:
       flavor:
         description: 'Android Flavor to build and test'
         required: true
-        default: 'guard'
+        default: 'mytekno'
         type: choice
         options:
-          - guard
           - mytekno
+          - guard
       steps:
         description: 'Number of exploratory steps per agent'
         required: true
-        default: '5'
+        default: '18'
+      scenario:
+        description: 'QA Scenario Mode'
+        required: true
+        default: 'mytekno_full_menu'
+        type: choice
+        options:
+          - mytekno_full_menu
+          - free_explore
+      test_username:
+        description: 'Optional override No. WA / Username uji (kosongkan = pakai matriks 3 akun QA)'
+        required: false
+        default: ''
   push:
     branches:
       - main
@@ -41,7 +53,7 @@ jobs:
 
       - name: Prepare Target APK
         run: |
-          FLAVOR="${{ inputs.flavor || 'guard' }}"
+          FLAVOR="${{ inputs.flavor || 'mytekno' }}"
           mkdir -p target_apk
           if [ "$FLAVOR" = "mytekno" ]; then
             TARGET_NAME="MyTekno.apk"
@@ -70,7 +82,7 @@ jobs:
       - name: Set target package
         id: set_package
         run: |
-          FLAVOR="${{ inputs.flavor || 'guard' }}"
+          FLAVOR="${{ inputs.flavor || 'mytekno' }}"
           if [ "$FLAVOR" = "mytekno" ]; then
             echo "package_name=com.edtekno.mytekno" >> $GITHUB_OUTPUT
           else
@@ -98,120 +110,140 @@ jobs:
             density: "420"
             dark: "no"
             rtl: "0"
+            test_user: "08882525556"
           - id: dev_02
             name: "Pixel 7 (Large Text 1.5x - A11y)"
             font_scale: "1.5"
             density: "420"
             dark: "no"
             rtl: "0"
+            test_user: "08882525556"
           - id: dev_03
             name: "Pixel 7 (Huge Text 2.0x - Extreme A11y)"
             font_scale: "2.0"
             density: "420"
             dark: "no"
             rtl: "0"
+            test_user: "08882525556"
           - id: dev_04
             name: "Pixel 7 (Dark Mode)"
             font_scale: "1.0"
             density: "420"
             dark: "yes"
             rtl: "0"
+            test_user: "08882525556"
           - id: dev_05
             name: "Galaxy S21 (High DPI 480)"
             font_scale: "1.0"
             density: "480"
             dark: "no"
             rtl: "0"
+            test_user: "08882525556"
           - id: dev_06
             name: "Budget Phone (720p Small Screen)"
             font_scale: "1.0"
             density: "320"
             dark: "no"
             rtl: "0"
+            test_user: "08882525556"
           - id: dev_07
             name: "Budget Phone (720p + Font 1.3x)"
             font_scale: "1.3"
             density: "320"
             dark: "no"
             rtl: "0"
+            test_user: "08882525556"
           - id: dev_08
             name: "Legacy Small Display (480x800)"
             font_scale: "1.0"
             density: "240"
             dark: "no"
             rtl: "0"
+            test_user: "08882525556"
           - id: dev_09
             name: "Phablet QHD (1440p High Density)"
             font_scale: "1.0"
             density: "560"
             dark: "no"
             rtl: "0"
+            test_user: "08882525556"
           - id: dev_10
             name: "Tablet 10-inch Landscape"
             font_scale: "1.0"
             density: "280"
             dark: "no"
             rtl: "0"
+            test_user: "08882525556"
           - id: dev_11
             name: "Tablet 10-inch Portrait"
             font_scale: "1.1"
             density: "280"
             dark: "no"
             rtl: "0"
+            test_user: "08882525556"
           - id: dev_12
             name: "Tablet 7-inch Compact"
             font_scale: "1.0"
             density: "213"
             dark: "no"
             rtl: "0"
+            test_user: "08882525556"
           - id: dev_13
             name: "Foldable Inner Display (Square 4:3)"
             font_scale: "1.0"
             density: "374"
             dark: "no"
             rtl: "0"
+            test_user: "08882525556"
           - id: dev_14
             name: "Foldable Outer Display (Narrow 21:9)"
             font_scale: "1.0"
             density: "400"
             dark: "no"
             rtl: "0"
+            test_user: "08882525556"
           - id: dev_15
             name: "RTL Layout (Arabic Locale Mirror)"
             font_scale: "1.0"
             density: "420"
             dark: "no"
             rtl: "1"
+            test_user: "08882525557"
           - id: dev_16
-            name: "Indonesian Locale Standard"
+            name: "Indonesian Locale Standard (Tersambung + Lunas)"
             font_scale: "1.0"
             density: "420"
             dark: "no"
             rtl: "0"
+            test_user: "08882525557"
           - id: dev_17
-            name: "High Contrast Dark Mode + Font 1.4x"
+            name: "High Contrast Dark Mode + Font 1.4x (Lunas)"
             font_scale: "1.4"
             density: "420"
             dark: "yes"
             rtl: "0"
+            test_user: "08882525557"
           - id: dev_18
-            name: "Ultra Dense Phone (520 DPI)"
+            name: "Ultra Dense Phone (520 DPI - Telat Bayar)"
             font_scale: "1.0"
             density: "520"
             dark: "no"
             rtl: "0"
+            test_user: "08882525558"
           - id: dev_19
-            name: "Low Density Display (340 DPI)"
+            name: "Low Density Display (340 DPI - Telat Bayar)"
             font_scale: "1.0"
             density: "340"
             dark: "no"
             rtl: "0"
+            test_user: "08882525558"
           - id: dev_20
-            name: "Senior Citizen Profile (Huge 2.0x + Dark)"
+            name: "Senior Citizen Profile (Huge 2.0x + Dark - Telat Bayar)"
             font_scale: "2.0"
             density: "420"
             dark: "yes"
             rtl: "0"
+            test_user: "08882525558"
 
     steps:
       - name: Checkout code
@@ -248,6 +280,8 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TEST_USERNAME: ${{ inputs.test_username || matrix.test_user }}
+          TEST_PASSWORD: ${{ inputs.test_username || matrix.test_user }}
         with:
           api-level: 31
           target: google_apis
@@ -257,7 +291,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
             chmod +x scripts/mobile_testers/run_single_device.sh
-            bash scripts/mobile_testers/run_single_device.sh "${{ matrix.id }}" "${{ matrix.name }}" "${{ matrix.font_scale }}" "${{ matrix.density }}" "${{ matrix.dark }}" "${{ matrix.rtl }}" "${{ needs.build-apk.outputs.package_name }}"
+            bash scripts/mobile_testers/run_single_device.sh "${{ matrix.id }}" "${{ matrix.name }}" "${{ matrix.font_scale }}" "${{ matrix.density }}" "${{ matrix.dark }}" "${{ matrix.rtl }}" "${{ needs.build-apk.outputs.package_name }}" "${{ inputs.steps || '18' }}" "${{ inputs.scenario || 'mytekno_full_menu' }}"
 
       - name: Upload Device Test Artifacts
         if: always()
