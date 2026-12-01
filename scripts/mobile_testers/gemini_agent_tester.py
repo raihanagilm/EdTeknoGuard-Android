@@ -54,7 +54,10 @@ Target credentials (use when on Login screen):
 - Password: {password}
 
 Follow this ordered checklist and move systematically without getting stuck:
-1. login: If on login screen, tap the WhatsApp/ID field, type username, tap password field, type password, then tap Masuk.
+1. login: Check the login fields carefully FIRST.
+   - If Nomor WhatsApp OR Kata Sandi is ALREADY filled (even partially), DO NOT type into that field again.
+   - Only tap & type into empty fields. After typing Kata Sandi, close the keyboard with `key` (`keycode: 4`) or submit with `key` (`keycode: 66`).
+   - If the "Masuk ke Akun Saya" button is obscured or below the screen, `swipe` down (scroll down) or close keyboard (`keycode: 4`), then tap the center of "Masuk ke Akun Saya".
 2. beranda: Inspect Dashboard/Beranda.
 3. modal_speed_test: Open Speed Test modal from Beranda, inspect it, then close it (X / Tutup / keycode 4).
 4. modal_perangkat_terhubung: Open Perangkat Terhubung modal, inspect it, then close it.
@@ -150,24 +153,44 @@ class GeminiAgentTester:
         candidate_models = (
             [self.resolved_model]
             if self.resolved_model
-            else ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+            else ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-3.1-flash-lite"]
         )
+        excluded_keywords = ("image", "tts", "audio", "live", "embedding")
         last_error = ""
 
         def _try_model(m_name: str):
-            response = self.client.models.generate_content(
-                model=m_name,
-                contents=[
-                    types.Part.from_bytes(data=img_bytes, mime_type="image/png"),
-                    prompt_text,
-                ],
-                config=types.GenerateContentConfig(
-                    system_instruction=self.system_prompt,
-                    response_mime_type="application/json",
-                    temperature=0.2,
-                ),
-            )
-            return json.loads(response.text)
+            backoffs = [15, 30]
+            for attempt in range(3):
+                try:
+                    response = self.client.models.generate_content(
+                        model=m_name,
+                        contents=[
+                            types.Part.from_bytes(data=img_bytes, mime_type="image/png"),
+                            prompt_text,
+                        ],
+                        config=types.GenerateContentConfig(
+                            system_instruction=self.system_prompt,
+                            response_mime_type="application/json",
+                            temperature=0.2,
+                        ),
+                    )
+                    return json.loads(response.text)
+                except Exception as exc:
+                    err_str = str(exc)
+                    is_429 = "429" in err_str or "RESOURCE_EXHAUSTED" in err_str
+                    is_503 = "503" in err_str or "UNAVAILABLE" in err_str
+                    # Zero-quota models (e.g. limit: 0) won't recover on retry
+                    if is_429 and "limit: 0" in err_str:
+                        raise
+                    if attempt < 2 and (is_429 or is_503):
+                        wait_s = 10 if is_503 else backoffs[attempt]
+                        m_delay = re.search(r"retryDelay['\"]?\s*:\s*['\"]?(\d+)s", err_str)
+                        if is_429 and m_delay:
+                            wait_s = min(max(int(m_delay.group(1)) + 2, 10), 35)
+                        print(f"Model {m_name} transient error (attempt {attempt + 1}), retrying in {wait_s}s...")
+                        time.sleep(wait_s)
+                        continue
+                    raise
 
         for model_name in candidate_models:
             try:
@@ -178,15 +201,16 @@ class GeminiAgentTester:
                 last_error = str(e)
                 print(f"Model {model_name} attempt failed: {last_error}")
 
-        # Auto-discovery fallback if preset models return 404 / NOT_FOUND
-        if "404" in last_error or "NOT_FOUND" in last_error:
+        # Auto-discovery fallback if preset models return 404 / NOT_FOUND / zero quota
+        if any(tok in last_error for tok in ("404", "NOT_FOUND", "limit: 0")):
             try:
                 discovered = []
                 for m in self.client.models.list():
                     m_name = str(getattr(m, "name", "") or "").replace("models/", "")
                     actions = getattr(m, "supported_actions", None) or []
                     supports_gen = (not actions) or any("generateContent" in str(a) for a in actions)
-                    if supports_gen and "gemini" in m_name and "flash" in m_name and m_name not in candidate_models:
+                    is_excluded = any(kw in m_name.lower() for kw in excluded_keywords)
+                    if supports_gen and not is_excluded and "gemini" in m_name and "flash" in m_name and m_name not in candidate_models:
                         discovered.append(m_name)
                 for m_name in discovered[:4]:
                     try:
@@ -222,7 +246,7 @@ class GeminiAgentTester:
             json.dump(report, f, indent=2)
 
         self.run_adb(["shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"])
-        time.sleep(4)
+        time.sleep(8)
 
         visited_screens: List[str] = []
         for step in range(1, max_steps + 1):
@@ -256,7 +280,7 @@ class GeminiAgentTester:
                 break
 
             self.execute_action(action, decision.get("params", {}))
-            time.sleep(2.5)
+            time.sleep(5.0)
 
         with open(report_file, "w", encoding="utf-8") as f:
             json.dump(report, f, indent=2)

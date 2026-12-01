@@ -99,10 +99,10 @@ jobs:
     name: ${{ matrix.name }}
     needs: build-apk
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2
       matrix:
         include:
           - id: dev_01
