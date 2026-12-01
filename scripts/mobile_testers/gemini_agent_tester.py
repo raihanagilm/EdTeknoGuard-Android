@@ -96,6 +96,7 @@ class GeminiAgentTester:
         self.scenario = scenario
         self.system_prompt = build_system_prompt(scenario, username, password)
         self.client = genai.Client(api_key=api_key) if (genai and api_key) else None
+        self.resolved_model = None
 
     def run_adb(self, cmd_list: list) -> str:
         res = subprocess.run(["adb"] + cmd_list, capture_output=True, text=True, check=False)
@@ -146,28 +147,58 @@ class GeminiAgentTester:
             "Evaluate visual UI and decide next action."
         )
 
-        candidate_models = ["gemini-3.8-flash", "gemini-2.0-flash", "gemini-1.5-flash"]
+        candidate_models = (
+            [self.resolved_model]
+            if self.resolved_model
+            else ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+        )
         last_error = ""
+
+        def _try_model(m_name: str):
+            response = self.client.models.generate_content(
+                model=m_name,
+                contents=[
+                    types.Part.from_bytes(data=img_bytes, mime_type="image/png"),
+                    prompt_text,
+                ],
+                config=types.GenerateContentConfig(
+                    system_instruction=self.system_prompt,
+                    response_mime_type="application/json",
+                    temperature=0.2,
+                ),
+            )
+            return json.loads(response.text)
 
         for model_name in candidate_models:
             try:
-                response = self.client.models.generate_content(
-                    model=model_name,
-                    contents=[
-                        types.Part.from_bytes(data=img_bytes, mime_type="image/png"),
-                        prompt_text,
-                    ],
-                    config=types.GenerateContentConfig(
-                        system_instruction=self.system_prompt,
-                        response_mime_type="application/json",
-                        temperature=0.2,
-                    )
-                )
-                return json.loads(response.text)
+                res = _try_model(model_name)
+                self.resolved_model = model_name
+                return res
             except Exception as e:
                 last_error = str(e)
                 print(f"Model {model_name} attempt failed: {last_error}")
-                continue
+
+        # Auto-discovery fallback if preset models return 404 / NOT_FOUND
+        if "404" in last_error or "NOT_FOUND" in last_error:
+            try:
+                discovered = []
+                for m in self.client.models.list():
+                    m_name = str(getattr(m, "name", "") or "").replace("models/", "")
+                    actions = getattr(m, "supported_actions", None) or []
+                    supports_gen = (not actions) or any("generateContent" in str(a) for a in actions)
+                    if supports_gen and "gemini" in m_name and "flash" in m_name and m_name not in candidate_models:
+                        discovered.append(m_name)
+                for m_name in discovered[:4]:
+                    try:
+                        print(f"Trying auto-discovered model: {m_name}")
+                        res = _try_model(m_name)
+                        self.resolved_model = m_name
+                        return res
+                    except Exception as e2:
+                        last_error = str(e2)
+                        print(f"Discovered model {m_name} failed: {last_error}")
+            except Exception as list_err:
+                print(f"Model auto-discovery failed: {list_err}")
 
         return {
             "screen_name": "api_error",
