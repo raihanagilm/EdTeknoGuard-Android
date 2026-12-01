@@ -36,109 +36,146 @@
 
     </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
-    <!-- Splash Screen Pembuka (Logo besar + Nama Aplikasi TeknoGuard / MyTekno) -->
-    <LinearLayout
+    <!-- Splash Screen Pembuka (Logo besar + Nama Aplikasi TeknoGuard / MyTekno, aman scroll di layar pendek) -->
+    <ScrollView
         android:id="@+id/layoutSplash"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:background="#2563EB"
+        android:background="#FFFFFF"
         android:clickable="true"
+        android:fillViewport="true"
         android:focusable="true"
-        android:gravity="center"
-        android:orientation="vertical"
-        android:padding="32dp"
+        android:overScrollMode="never"
         android:visibility="visible"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
 
-        <ImageView
-            android:id="@+id/ivSplashLogo"
-            android:layout_width="160dp"
-            android:layout_height="160dp"
-            android:layout_gravity="center_horizontal"
-            android:contentDescription="@string/app_name"
-            android:adjustViewBounds="true"
-            android:scaleType="fitCenter"
-            android:src="@drawable/app_splash_logo" />
-
-        <TextView
-            android:id="@+id/tvSplashTitle"
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="center_horizontal"
             android:gravity="center"
-            android:layout_marginTop="20dp"
-            android:fontFamily="sans-serif-black"
-            android:text="@string/app_name"
-            android:textColor="#FFFFFF"
-            android:textSize="28sp"
-            android:textStyle="bold" />
+            android:orientation="vertical"
+            android:padding="32dp">
 
-        <TextView
-            android:id="@+id/tvSplashSubtitle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center_horizontal"
-            android:gravity="center"
-            android:layout_marginTop="6dp"
-            android:fontFamily="sans-serif-medium"
-            android:text="Sistem Monitoring &amp; Layanan Pelanggan"
-            android:textColor="#BFDBFE"
-            android:textSize="13sp" />
+            <ImageView
+                android:id="@+id/ivSplashLogo"
+                android:layout_width="160dp"
+                android:layout_height="160dp"
+                android:layout_gravity="center_horizontal"
+                android:adjustViewBounds="true"
+                android:contentDescription="@string/app_name"
+                android:scaleType="fitCenter"
+                android:src="@drawable/app_splash_logo" />
 
-        <ProgressBar
-            android:id="@+id/progressSplash"
-            android:layout_width="32dp"
-            android:layout_height="32dp"
-            android:layout_gravity="center_horizontal"
-            android:layout_marginTop="36dp"
-            android:indeterminateTint="#FFFFFF" />
+            <TextView
+                android:id="@+id/tvSplashTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="20dp"
+                android:fontFamily="sans-serif-black"
+                android:gravity="center"
+                android:text="@string/app_name"
+                android:textColor="#0F172A"
+                android:textSize="28sp"
+                android:textStyle="bold" />
 
-    </LinearLayout>
+            <TextView
+                android:id="@+id/tvSplashSubtitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="6dp"
+                android:fontFamily="sans-serif-medium"
+                android:gravity="center"
+                android:text="Sistem Monitoring &amp; Layanan Pelanggan"
+                android:textColor="#475569"
+                android:textSize="13sp" />
 
-    <!-- Tampilan Fallback Offline Error View Ramah Pengguna -->
-    <LinearLayout
+            <ProgressBar
+                android:id="@+id/progressSplash"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="36dp"
+                android:indeterminateTint="#2563EB" />
+
+        </LinearLayout>
+
+    </ScrollView>
+
+    <!-- Tampilan Fallback Offline Error View Ramah Pengguna (Light Mode + Maskot, aman scroll di layar pendek) -->
+    <ScrollView
         android:id="@+id/layoutError"
         android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_marginHorizontal="28dp"
-        android:gravity="center"
-        android:orientation="vertical"
+        android:layout_height="0dp"
+        android:background="#FFFFFF"
+        android:clickable="true"
+        android:fillViewport="true"
+        android:focusable="true"
+        android:overScrollMode="never"
         android:visibility="gone"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
 
-        <TextView
-            android:layout_width="wrap_content"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/network_error_title"
-            android:textColor="@color/white"
-            android:textSize="20sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
             android:gravity="center"
-            android:text="@string/network_error_msg"
-            android:textColor="@color/gray_text"
-            android:textSize="14sp" />
+            android:orientation="vertical"
+            android:padding="28dp">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnRetry"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:backgroundTint="@color/primary"
-            android:text="@string/btn_retry"
-            android:textColor="@color/white"
-            app:cornerRadius="8dp" />
+            <ImageView
+                android:id="@+id/ivErrorMascot"
+                android:layout_width="160dp"
+                android:layout_height="160dp"
+                android:layout_gravity="center_horizontal"
+                android:adjustViewBounds="true"
+                android:contentDescription="@string/network_error_title"
+                android:scaleType="fitCenter"
+                android:src="@drawable/mascot_terkejut" />
 
-    </LinearLayout>
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:fontFamily="sans-serif-black"
+                android:gravity="center"
+                android:text="@string/network_error_title"
+                android:textColor="#0F172A"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center"
+                android:lineSpacingExtra="2dp"
+                android:text="@string/network_error_msg"
+                android:textColor="#475569"
+                android:textSize="14sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnRetry"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="24dp"
+                android:backgroundTint="#2563EB"
+                android:minHeight="48dp"
+                android:paddingLeft="28dp"
+                android:paddingRight="28dp"
+                android:text="@string/btn_retry"
+                android:textColor="@color/white"
+                android:textStyle="bold"
+                app:cornerRadius="12dp" />
+
+        </LinearLayout>
+
+    </ScrollView>
 
 </androidx.constraintlayout.widget.ConstraintLayout>

@@ -7,9 +7,19 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiInfo
+import android.net.wifi.WifiManager
+import android.util.Log
+import java.net.InetSocketAddress
+import java.net.Socket
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
@@ -23,6 +33,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.JsResult
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
+
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import android.webkit.WebChromeClient
@@ -33,12 +44,17 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.edtekno.app.databinding.ActivityMainBinding
 import java.io.File
 
@@ -56,6 +72,10 @@ class MainActivity : AppCompatActivity() {
 
     // Tracker tombol back double-tap
     private var backPressedTime: Long = 0
+
+    // State halaman error offline agar layar default WebView tidak pernah tampil
+    private var hasMainFrameError: Boolean = false
+    private var lastRequestedUrl: String? = null
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -88,27 +108,39 @@ class MainActivity : AppCompatActivity() {
 
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val isGuard = BuildConfig.ROLE_TYPE == "KARYAWAN"
+        val brandBlue = android.graphics.Color.parseColor("#2563EB")
+        if (isGuard) {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.light(android.graphics.Color.WHITE, android.graphics.Color.WHITE),
+                navigationBarStyle = SystemBarStyle.light(android.graphics.Color.WHITE, android.graphics.Color.WHITE)
+            )
+        } else {
+            enableEdgeToEdge(
+                statusBarStyle = SystemBarStyle.dark(brandBlue),
+                navigationBarStyle = SystemBarStyle.light(android.graphics.Color.WHITE, android.graphics.Color.WHITE)
+            )
+        }
+
         super.onCreate(savedInstanceState)
+        applyOrientationPolicy(resources.configuration)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        // Set status bar & splash screen:
-        // Khusus TeknoGuard (KARYAWAN): status bar putih bersih dengan ikon gelap agar menyatu dengan header putih
-        // Khusus MyTekno (PELANGGAN): status bar biru (#2563EB) dengan ikon terang
-        if (BuildConfig.ROLE_TYPE == "KARYAWAN") {
-            window.statusBarColor = android.graphics.Color.WHITE
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                @Suppress("DEPRECATION")
-                window.decorView.systemUiVisibility =
-                    window.decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-            }
-        } else {
-            window.statusBarColor = android.graphics.Color.parseColor("#2563EB")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                @Suppress("DEPRECATION")
-                window.decorView.systemUiVisibility =
-                    window.decorView.systemUiVisibility and View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
-            }
+        // Penanganan Edge-to-Edge:
+        // Latar belakang root putih bersih agar tidak muncul bilah biru/ekstra di bagian bawah WebView
+        binding.root.setBackgroundColor(android.graphics.Color.WHITE)
+        val insetsController = WindowCompat.getInsetsController(window, window.decorView)
+        insetsController.isAppearanceLightStatusBars = isGuard
+        insetsController.isAppearanceLightNavigationBars = true
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, windowInsets ->
+            val insets = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
+            )
+            // Terapkan insets.top agar WebView tidak tertutup status bar atas, tanpa menambah bilah ekstra di bawah
+            view.setPadding(insets.left, insets.top, insets.right, 0)
+            windowInsets
         }
 
         setupCookieManager()
@@ -132,6 +164,31 @@ class MainActivity : AppCompatActivity() {
         handleNotificationIntent(intent)
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyOrientationPolicy(newConfig)
+    }
+
+    /**
+     * Kebijakan orientasi adaptif:
+     * - MyTekno (PELANGGAN) pada smartphone (< 600dp & bukan multi-window): kunci portrait agar nyaman 1 tangan.
+     * - MyTekno pada tablet / foldable terbuka (>= 600dp) atau split-screen: izinkan rotasi (patuh Android 16 / Play Store).
+     * - TeknoGuard (KARYAWAN / NOC): selalu bebas rotasi portrait & landscape.
+     */
+    private fun applyOrientationPolicy(config: Configuration) {
+        val isMyTekno = BuildConfig.ROLE_TYPE != "KARYAWAN"
+        val isCompactPhone = config.smallestScreenWidthDp in 1 until 600
+        val inMultiWindow = isInMultiWindowMode
+        val targetOrientation = if (isMyTekno && isCompactPhone && !inMultiWindow) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        if (requestedOrientation != targetOrientation) {
+            requestedOrientation = targetOrientation
+        }
+    }
+
     private fun handleNotificationIntent(intent: Intent?) {
         val targetTab = intent?.getStringExtra("target_tab")
         val targetFilter = intent?.getStringExtra("target_filter") ?: ""
@@ -147,14 +204,42 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isNetworkAvailable(): Boolean {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } else {
+            @Suppress("DEPRECATION")
+            cm.activeNetworkInfo?.isConnected == true
+        }
+    }
+
+    private fun showOfflineErrorScreen(view: WebView?) {
+        hasMainFrameError = true
+        view?.stopLoading()
+        // Kosongkan halaman error internal WebView ("Webpage not available")
+        view?.loadUrl("about:blank")
+        binding.webView.visibility = View.GONE
+        binding.layoutError.visibility = View.VISIBLE
+        binding.swipeRefreshLayout.isRefreshing = false
+        binding.btnRetry.isEnabled = true
+        binding.btnRetry.setText(R.string.btn_retry)
+        dismissSplashScreen()
+    }
+
     private fun handleIntentUrl(intent: Intent?) {
         val targetPath = intent?.getStringExtra("TARGET_PATH")
         val finalUrl = if (!targetPath.isNullOrEmpty()) {
             "https://portal.teknoindo.net$targetPath"
-        } else if (BuildConfig.ROLE_TYPE == "KARYAWAN") {
-            "https://portal.teknoindo.net/"
         } else {
             BuildConfig.BASE_URL
+        }
+        lastRequestedUrl = finalUrl
+        if (!isNetworkAvailable()) {
+            showOfflineErrorScreen(binding.webView)
+            return
         }
         binding.webView.loadUrl(finalUrl)
     }
@@ -179,14 +264,12 @@ class MainActivity : AppCompatActivity() {
         binding.tvSplashTitle.text = appTitle
         binding.tvSplashSubtitle.text = appSubtitle
 
-        // Khusus TeknoGuard: Background splash layar putih bersih
-        if (isGuard) {
-            binding.layoutSplash.setBackgroundColor(android.graphics.Color.WHITE)
-            binding.tvSplashTitle.setTextColor(android.graphics.Color.parseColor("#0F172A"))
-            binding.tvSplashSubtitle.setTextColor(android.graphics.Color.parseColor("#475569"))
-            binding.progressSplash.indeterminateTintList =
-                android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#2563EB"))
-        }
+        // Splash screen layar putih bersih untuk TeknoGuard & MyTekno
+        binding.layoutSplash.setBackgroundColor(android.graphics.Color.WHITE)
+        binding.tvSplashTitle.setTextColor(android.graphics.Color.parseColor("#0F172A"))
+        binding.tvSplashSubtitle.setTextColor(android.graphics.Color.parseColor("#475569"))
+        binding.progressSplash.indeterminateTintList =
+            android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#2563EB"))
 
         // Safety fallback: jika webView membutuhkan waktu lama, hilangkan splash otomatis setelah 4 detik
         binding.layoutSplash.postDelayed({
@@ -227,8 +310,8 @@ class MainActivity : AppCompatActivity() {
         val roleUA = if (BuildConfig.ROLE_TYPE == "KARYAWAN") "TeknoGuardMobile/1.0" else "MyTeknoMobile/1.0"
         settings.userAgentString = "${settings.userAgentString} $roleUA"
 
-        // Hubungkan Native Android Bridge agar web dapat memicu Notifikasi OS langsung
-        webView.addJavascriptInterface(WebAppInterface(this, webView), "AndroidBridge")
+        // Hubungkan Native Android Bridge agar portal web dapat memicu Notifikasi OS, verifikasi SSID, dan cek Gateway
+        webView.addJavascriptInterface(AndroidBridge(this, webView), "AndroidBridge")
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -356,12 +439,29 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                binding.layoutError.visibility = View.GONE
-                binding.webView.visibility = View.VISIBLE
+                if (url == "about:blank") return
+                if (!url.isNullOrEmpty() && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    lastRequestedUrl = url
+                }
+                hasMainFrameError = false
+                if (binding.layoutError.visibility != View.VISIBLE) {
+                    binding.webView.visibility = View.VISIBLE
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
+                if (url == "about:blank") return
                 binding.swipeRefreshLayout.isRefreshing = false
+                binding.btnRetry.isEnabled = true
+                binding.btnRetry.setText(R.string.btn_retry)
+                if (hasMainFrameError) {
+                    binding.webView.visibility = View.GONE
+                    binding.layoutError.visibility = View.VISIBLE
+                    dismissSplashScreen()
+                    return
+                }
+                binding.layoutError.visibility = View.GONE
+                binding.webView.visibility = View.VISIBLE
                 isWebAtTop = true
                 binding.swipeRefreshLayout.isEnabled = true
                 CookieManager.getInstance().flush()
@@ -376,13 +476,13 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            @SuppressLint("WebViewClientOnReceivedSslError")
             override fun onReceivedSslError(
                 view: WebView?,
                 handler: SslErrorHandler?,
                 error: SslError?
             ) {
-                handler?.proceed()
+                // Keamanan Google Play: Batalkan koneksi jika terjadi galat sertifikat SSL
+                handler?.cancel()
             }
 
             override fun onReceivedError(
@@ -391,10 +491,7 @@ class MainActivity : AppCompatActivity() {
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true && error?.errorCode != -1) {
-                    binding.webView.visibility = View.GONE
-                    binding.layoutError.visibility = View.VISIBLE
-                    binding.swipeRefreshLayout.isRefreshing = false
-                    dismissSplashScreen()
+                    showOfflineErrorScreen(view)
                 }
             }
         }
@@ -405,7 +502,16 @@ class MainActivity : AppCompatActivity() {
     private fun setupSwipeRefresh() {
         binding.swipeRefreshLayout.setColorSchemeResources(R.color.primary, R.color.accent)
         binding.swipeRefreshLayout.setOnRefreshListener {
-            binding.webView.reload()
+            if (!isNetworkAvailable()) {
+                showOfflineErrorScreen(binding.webView)
+                return@setOnRefreshListener
+            }
+            val currentUrl = binding.webView.url
+            if (currentUrl.isNullOrEmpty() || currentUrl == "about:blank") {
+                binding.webView.loadUrl(lastRequestedUrl ?: BuildConfig.BASE_URL)
+            } else {
+                binding.webView.reload()
+            }
         }
         // Pastikan SwipeRefreshLayout HANYA aktif jika konten benar-benar berada di puncak (isWebAtTop == true)
         // dan WebView tidak sedang di-scroll vertikal.
@@ -434,9 +540,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupErrorHandling() {
         binding.btnRetry.setOnClickListener {
-            binding.layoutError.visibility = View.GONE
-            binding.webView.visibility = View.VISIBLE
-            binding.webView.loadUrl(BuildConfig.BASE_URL)
+            if (!isNetworkAvailable()) {
+                Toast.makeText(this, "Koneksi internet masih terputus", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            binding.btnRetry.isEnabled = false
+            binding.btnRetry.text = "Memuat ulang..."
+            binding.webView.loadUrl(lastRequestedUrl ?: BuildConfig.BASE_URL)
         }
     }
 
@@ -444,10 +554,19 @@ class MainActivity : AppCompatActivity() {
         val permissionsToRequest = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             permissionsToRequest.add(Manifest.permission.POST_NOTIFICATIONS)
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.NEARBY_WIFI_DEVICES) != PackageManager.PERMISSION_GRANTED) {
+                permissionsToRequest.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+            }
         }
         permissionsToRequest.add(Manifest.permission.CAMERA)
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            permissionsToRequest.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            permissionsToRequest.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
 
-        permissionLauncher.launch(permissionsToRequest.toTypedArray())
+        if (permissionsToRequest.isNotEmpty()) {
+            permissionLauncher.launch(permissionsToRequest.toTypedArray())
+        }
     }
 
     private fun initFirebaseMessaging() {
@@ -522,14 +641,40 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun getScaledTeknoLogo(context: Context): Bitmap? {
+        return try {
+            val density = context.resources.displayMetrics.density
+            val sizePx = (48 * density).toInt()
+            val paddingPx = (10 * density).toInt()
+
+            val srcBitmap = android.graphics.BitmapFactory.decodeResource(context.resources, R.drawable.app_splash_logo) ?: return null
+            val outputBitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(outputBitmap)
+
+            val srcRect = android.graphics.Rect(0, 0, srcBitmap.width, srcBitmap.height)
+            val dstRect = android.graphics.Rect(paddingPx, paddingPx, sizePx - paddingPx, sizePx - paddingPx)
+
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(srcBitmap, srcRect, dstRect, paint)
+            outputBitmap
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /**
-     * Native JavaScript Interface Bridge
+     * Native JavaScript Interface Bridge (`window.AndroidBridge`)
      * Memungkinkan antarmuka web memicu:
      * 1. Heads-Up Notification Native (OS)
      * 2. In-App Floating Pop-up Card / Banner
      * 3. System Confirmation Dialog Box (Yes/No Callback ke JS)
+     * 4. Sinkronisasi Posisi Scroll dari Konten Web Internal
+     * 5. Ambil Token FCM Terkini
+     * 6. Notifikasi Login Success
+     * 7. Deteksi SSID WiFi aktif (getConnectedSsid)
+     * 8. Pengecekan Reachability Gateway / IP Modem Router (canReachGateway)
      */
-    inner class WebAppInterface(private val activity: Activity, private val webView: WebView) {
+    inner class AndroidBridge(private val activity: Activity, private val webView: WebView) {
 
         // 1. Heads-Up Notification (Melayang dari atas layar HP)
         @JavascriptInterface
@@ -555,27 +700,21 @@ class MainActivity : AppCompatActivity() {
                 if (!isEmergency && BuildConfig.ROLE_TYPE != "KARYAWAN") {
                     val textCombined = "$title $message".lowercase()
                     val mascotResId = when {
-                        // 1. Status Selesai / Internet Pulih
                         textCombined.contains("selesai") || textCombined.contains("normal") || textCombined.contains("pulih") || textCombined.contains("kembali lancar") || textCombined.contains("aktif kembali") || textCombined.contains("berhasil") -> {
                             R.drawable.mascot_berhasil
                         }
-                        // 2. Status Ditangani Teknisi
                         textCombined.contains("teknisi") || textCombined.contains("lapangan") || textCombined.contains("diproses") -> {
                             R.drawable.mascot_teknisi
                         }
-                        // 3. Status Ditangani Admin
                         textCombined.contains("admin") || textCombined.contains("verifikasi") || textCombined.contains("dicek") || textCombined.contains("cs") || textCombined.contains("layanan") -> {
                             R.drawable.mascot_admin
                         }
-                        // 4. Perbaikan Kabel Fisik
                         textCombined.contains("kabel") || textCombined.contains("dropcore") || textCombined.contains("patchcord") || textCombined.contains("sambungan") -> {
                             R.drawable.mascot_atur_kabel
                         }
-                        // 5. Gangguan Jaringan / LOS
                         textCombined.contains("los") || textCombined.contains("gangguan") || textCombined.contains("terputus") || textCombined.contains("kritis") -> {
                             R.drawable.mascot_terkejut
                         }
-                        // 6. Menunggu / Pelanggan Umum
                         textCombined.contains("menunggu") || textCombined.contains("laporan terkirim") -> {
                             R.drawable.mascot_customer
                         }
@@ -592,11 +731,7 @@ class MainActivity : AppCompatActivity() {
                         builder.setLargeIcon(mascotBitmap)
                     }
                 } else {
-                    // Logo resmi router TeknoIndo untuk TeknoGuard
-                    val logoBitmap = android.graphics.BitmapFactory.decodeResource(
-                        activity.resources,
-                        R.drawable.app_splash_logo
-                    )
+                    val logoBitmap = getScaledTeknoLogo(activity)
                     if (logoBitmap != null) {
                         builder.setLargeIcon(logoBitmap)
                     }
@@ -607,7 +742,6 @@ class MainActivity : AppCompatActivity() {
 
             val notification = builder.build()
             val manager = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            // Gunakan ID deterministik berdasarkan hash teks judul agar menggantikan notifikasi lama dari kategori/kantor yang sama
             val stableNotificationId = title.hashCode()
             manager.notify(stableNotificationId, notification)
         }
@@ -620,9 +754,9 @@ class MainActivity : AppCompatActivity() {
                     .setTitle(title)
                     .setMessage(message)
                     .setIcon(R.mipmap.ic_launcher)
-                    .setPositiveButton("Tutup", DialogInterface.OnClickListener { dialog, _ ->
+                    .setPositiveButton("Tutup") { dialog, _ ->
                         dialog.dismiss()
-                    })
+                    }
                     .show()
             }
         }
@@ -635,14 +769,14 @@ class MainActivity : AppCompatActivity() {
                     .setTitle(title)
                     .setMessage(message)
                     .setIcon(R.mipmap.ic_launcher)
-                    .setPositiveButton("Ya / Lanjutkan", DialogInterface.OnClickListener { dialog, _ ->
+                    .setPositiveButton("Ya / Lanjutkan") { dialog, _ ->
                         webView.evaluateJavascript("window.onDialogResult('$callbackId', true)", null)
                         dialog.dismiss()
-                    })
-                    .setNegativeButton("Batal", DialogInterface.OnClickListener { dialog, _ ->
+                    }
+                    .setNegativeButton("Batal") { dialog, _ ->
                         webView.evaluateJavascript("window.onDialogResult('$callbackId', false)", null)
                         dialog.dismiss()
-                    })
+                    }
                     .setCancelable(false)
                     .show()
             }
@@ -664,13 +798,167 @@ class MainActivity : AppCompatActivity() {
             return prefs.getString("fcm_device_token", null)
         }
 
-        // 6. Notifikasi bahwa Pengguna Berhasil Login (Memicu Sinkronisasi Token dengan Sesi Baru)
+        // 6. Notifikasi bahwa Pengguna Berhasil Login
         @JavascriptInterface
         fun notifyLoginSuccess() {
             val prefs = activity.getSharedPreferences("tekno_service_prefs", Context.MODE_PRIVATE)
             val savedToken = prefs.getString("fcm_device_token", null)
             if (!savedToken.isNullOrEmpty()) {
                 syncFcmTokenToServer(savedToken)
+            }
+        }
+
+        // 7. Ambil SSID WiFi Terhubung
+        @JavascriptInterface
+        fun getConnectedSsid(): String {
+            Log.d("AndroidBridge", "getConnectedSsid called")
+
+            val hasFineLocation = ContextCompat.checkSelfPermission(
+                applicationContext,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+
+            val hasCoarseLocation = ContextCompat.checkSelfPermission(
+                applicationContext,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+
+            if (!hasFineLocation && !hasCoarseLocation) {
+                Log.w("AndroidBridge", "getConnectedSsid: Location permissions not granted. Requesting location permissions.")
+                activity.runOnUiThread {
+                    permissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        )
+                    )
+                }
+            }
+
+            val ssid = try {
+                var rawSsid: String? = null
+
+                // 1. Android 10+ (API 29+) ConnectivityManager + NetworkCapabilities
+                val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                if (cm != null) {
+                    val activeNet = cm.activeNetwork
+                    if (activeNet != null) {
+                        val caps = cm.getNetworkCapabilities(activeNet)
+                        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                val wifiInfo = caps.transportInfo as? WifiInfo
+                                if (wifiInfo != null) {
+                                    rawSsid = wifiInfo.ssid
+                                }
+                            }
+                        }
+                    }
+                    if (rawSsid.isNullOrBlank() || rawSsid == "<unknown ssid>" || rawSsid == "UNKNOWN_SSID") {
+                        @Suppress("DEPRECATION")
+                        val networks = cm.allNetworks
+                        for (net in networks) {
+                            val caps = cm.getNetworkCapabilities(net)
+                            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                    val wifiInfo = caps.transportInfo as? WifiInfo
+                                    if (wifiInfo != null) {
+                                        val candidate = wifiInfo.ssid
+                                        if (!candidate.isNullOrBlank() && candidate != "<unknown ssid>" && candidate != "UNKNOWN_SSID") {
+                                            rawSsid = candidate
+                                            break
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. Fallback via WifiManager.connectionInfo
+                if (rawSsid.isNullOrBlank() || rawSsid == "<unknown ssid>" || rawSsid == "UNKNOWN_SSID") {
+                    val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    if (wifiManager != null) {
+                        @Suppress("DEPRECATION")
+                        val wifiInfo = wifiManager.connectionInfo
+                        if (wifiInfo != null) {
+                            rawSsid = wifiInfo.ssid
+                        }
+                    }
+                }
+
+                if (rawSsid.isNullOrBlank() || rawSsid == "<unknown ssid>" || rawSsid == "UNKNOWN_SSID") {
+                    ""
+                } else {
+                    rawSsid.trim('"')
+                }
+            } catch (e: Exception) {
+                Log.e("AndroidBridge", "getConnectedSsid error: ${e.message}", e)
+                ""
+            }
+
+            Log.d("AndroidBridge", "getConnectedSsid returning: '$ssid'")
+            return ssid
+        }
+
+        // 8. Cek Koneksi ke Gateway / IP Lokal Router Modem (Port 80 TCP)
+        @JavascriptInterface
+        fun canReachGateway(ip: String): Boolean {
+            val targetIp = ip.trim()
+            Log.d("AndroidBridge", "canReachGateway called with IP: '$targetIp'")
+            if (targetIp.isEmpty()) {
+                Log.d("AndroidBridge", "canReachGateway: IP is empty, returning false")
+                return false
+            }
+
+            return try {
+                val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                var wifiNetwork: Network? = null
+                if (cm != null) {
+                    val activeNet = cm.activeNetwork
+                    if (activeNet != null) {
+                        val caps = cm.getNetworkCapabilities(activeNet)
+                        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                            wifiNetwork = activeNet
+                        }
+                    }
+                    if (wifiNetwork == null) {
+                        @Suppress("DEPRECATION")
+                        val networks = cm.allNetworks
+                        for (net in networks) {
+                            val caps = cm.getNetworkCapabilities(net)
+                            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                                wifiNetwork = net
+                                break
+                            }
+                        }
+                    }
+                }
+
+                val socket: Socket = if (wifiNetwork != null) {
+                    Log.d("AndroidBridge", "canReachGateway: Routing socket through WiFi network ($wifiNetwork)")
+                    wifiNetwork.socketFactory.createSocket()
+                } else {
+                    Log.d("AndroidBridge", "canReachGateway: Fallback to default Socket (No active WiFi network found in ConnectivityManager)")
+                    Socket()
+                }
+
+                val reachable = socket.use { s ->
+                    try {
+                        s.connect(InetSocketAddress(targetIp, 80), 1500)
+                        Log.d("AndroidBridge", "canReachGateway: Successfully connected to $targetIp:80")
+                        true
+                    } catch (e: java.net.ConnectException) {
+                        // Connection refused means host is alive and responded on port 80 with TCP RST!
+                        Log.d("AndroidBridge", "canReachGateway: Host $targetIp responded with Connection Refused (Host is Alive)")
+                        true
+                    }
+                }
+                Log.d("AndroidBridge", "canReachGateway returning: $reachable for IP: '$targetIp'")
+                reachable
+            } catch (e: Exception) {
+                Log.d("AndroidBridge", "canReachGateway: Failed to connect to $targetIp:80 - ${e.javaClass.simpleName}: ${e.message}")
+                Log.d("AndroidBridge", "canReachGateway returning: false for IP: '$targetIp'")
+                false
             }
         }
     }
