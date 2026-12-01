@@ -284,7 +284,7 @@ jobs:
           TEST_USERNAME: ${{ inputs.test_username || matrix.test_user }}
           TEST_PASSWORD: ${{ inputs.test_username || matrix.test_user }}
         with:
-          api-level: 31
+          api-level: 34
           target: google_apis
           arch: x86_64
           profile: pixel_6
